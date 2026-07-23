@@ -28,6 +28,9 @@ HOST_ARCH=""
 INSERT_DYLIB_PATH=""
 INSERT_DYLIB_RUNNER=""
 INSERT_DYLIB_RUN_MODE=""
+INJECT_PY_PATH=""
+INJECT_METHOD=""
+INJECT_FALLBACK_USED=0
 
 # ------------------------------
 # log helpers
@@ -68,7 +71,8 @@ Options:
   -h, --help           Show help / 显示帮助
 
 Supported tool layout / 推荐工具文件布局：
-  Rely/insert_dylib                  universal, best / universal 版，最推荐
+  Rely/inject_load_dylib.py          推荐，纯 Python 注入（适配新版微信）
+  Rely/insert_dylib                  universal, classic fallback
   Rely/insert_dylib_arm64            Apple Silicon 专用
   Rely/insert_dylib_x86_64           Intel 专用
   Rely/insert-dylib                  Rust rewrite 版也可，脚本会尝试识别
@@ -175,6 +179,12 @@ check_required_commands() {
     command_required pkill
     command_required pgrep
     command_required osascript
+
+    if command -v python3 >/dev/null 2>&1; then
+        ok "python3 available / 已找到 python3"
+    else
+        warn "python3 not found; will fall back to classic insert_dylib / 未找到 python3，将回退到经典 insert_dylib"
+    fi
 
     if ! command -v lipo >/dev/null 2>&1; then
         warn "lipo not found. Architecture diagnosis will use file only / 未找到 lipo，将使用 file 做架构诊断"
@@ -297,6 +307,22 @@ select_insert_dylib() {
     local candidates=()
     local candidate=""
 
+    INJECT_PY_PATH="${SCRIPT_DIR}/inject_load_dylib.py"
+    INJECT_METHOD=""
+
+    # 优先使用 Python 注入器：对 4.1.11+ fat / CODE_SIGNATURE / chained fixups 更稳。
+    if [ -f "${INJECT_PY_PATH}" ] && command -v python3 >/dev/null 2>&1; then
+        INJECT_METHOD="python"
+        INSERT_DYLIB_PATH="${INJECT_PY_PATH}"
+        INSERT_DYLIB_RUNNER=""
+        INSERT_DYLIB_RUN_MODE="python3"
+        ok "Python injector selected / 已选择 Python 注入器"
+        echo "    Path:     ${INJECT_PY_PATH}"
+        echo "    Run Mode: python3"
+        echo ""
+        return 0
+    fi
+
     info "Select insert_dylib tool / 选择 insert_dylib 工具..."
 
     if [ -n "${explicit_path}" ]; then
@@ -318,6 +344,7 @@ select_insert_dylib() {
     INSERT_DYLIB_PATH=""
     INSERT_DYLIB_RUNNER=""
     INSERT_DYLIB_RUN_MODE="native"
+    INJECT_METHOD="insert_dylib"
 
     for candidate in "${candidates[@]}"; do
         [ -f "${candidate}" ] || continue
@@ -342,10 +369,11 @@ select_insert_dylib() {
 
     if [ -z "${INSERT_DYLIB_PATH}" ]; then
         echo ""
-        warn "No compatible insert_dylib was found / 没有找到兼容当前机器的 insert_dylib"
+        warn "No compatible injector was found / 没有找到兼容的注入工具"
         echo "    Host Arch: ${HOST_ARCH}"
         echo ""
         echo "    Checked paths / 已检查路径："
+        echo "      - ${INJECT_PY_PATH}"
 
         for candidate in "${candidates[@]}"; do
             echo "      - ${candidate}"
@@ -355,7 +383,7 @@ select_insert_dylib() {
         done
 
         echo ""
-        die "Please provide universal insert_dylib, or put insert_dylib_${HOST_ARCH} in Rely/. / 请提供 universal 版 insert_dylib，或在 Rely/ 下放入 insert_dylib_${HOST_ARCH}"
+        die "Please install python3, or provide universal insert_dylib / 请安装 python3，或提供 universal 版 insert_dylib"
     fi
 
     ok "insert_dylib selected / 已选择 insert_dylib"
@@ -588,35 +616,62 @@ copy_framework() {
 }
 
 run_insert_dylib_tool() {
+    # 经典 insert_dylib：强制 strip codesig，避免新版微信签名 LC 干扰写入。
     if [ -n "${INSERT_DYLIB_RUNNER}" ]; then
-        /usr/bin/arch -x86_64 "${INSERT_DYLIB_PATH}" --all-yes "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}"
+        /usr/bin/arch -x86_64 "${INSERT_DYLIB_PATH}" --all-yes --strip-codesig "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}"
     else
-        "${INSERT_DYLIB_PATH}" --all-yes "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}"
+        "${INSERT_DYLIB_PATH}" --all-yes --strip-codesig "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}"
     fi
+}
+
+run_python_inject_tool() {
+    python3 "${INJECT_PY_PATH}" "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}"
+}
+
+dump_load_dylib_diagnostics() {
+    local executable="$1"
+
+    echo "    otool LC_LOAD_DYLIB candidates / 当前可执行文件依赖项："
+    if ! otool -L "${executable}" 2>/dev/null | grep -i "SovietExtension\|${FRAMEWORK_NAME}" || true; then
+        :
+    fi
+    echo "    otool -l grep / 原始匹配："
+    otool -l "${executable}" 2>/dev/null | grep -n "SovietExtension\|${FRAMEWORK_NAME}\|LC_LOAD_DYLIB" | head -40 || true
 }
 
 insert_framework() {
     info "Insert LC_LOAD_DYLIB / 注入 LC_LOAD_DYLIB..."
     echo "    ${LOAD_DYLIB_PATH}"
-
-    chmod +x "${INSERT_DYLIB_PATH}" || true
-    xattr -rd com.apple.quarantine "${INSERT_DYLIB_PATH}" >/dev/null 2>&1 || true
+    echo "    Method: ${INJECT_METHOD:-unknown} (${INSERT_DYLIB_RUN_MODE})"
 
     local output=""
     local status=0
 
     set +e
-    if [ "${RUN_SUDO}" -eq 1 ]; then
-        if [ -n "${INSERT_DYLIB_RUNNER}" ]; then
-            output="$(sudo /usr/bin/arch -x86_64 "${INSERT_DYLIB_PATH}" --all-yes "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}" 2>&1)"
+    if [ "${INJECT_METHOD}" = "python" ]; then
+        if [ "${RUN_SUDO}" -eq 1 ]; then
+            output="$(sudo python3 "${INJECT_PY_PATH}" "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}" 2>&1)"
             status="$?"
         else
-            output="$(sudo "${INSERT_DYLIB_PATH}" --all-yes "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}" 2>&1)"
+            output="$(run_python_inject_tool 2>&1)"
             status="$?"
         fi
     else
-        output="$(run_insert_dylib_tool 2>&1)"
-        status="$?"
+        chmod +x "${INSERT_DYLIB_PATH}" || true
+        xattr -rd com.apple.quarantine "${INSERT_DYLIB_PATH}" >/dev/null 2>&1 || true
+
+        if [ "${RUN_SUDO}" -eq 1 ]; then
+            if [ -n "${INSERT_DYLIB_RUNNER}" ]; then
+                output="$(sudo /usr/bin/arch -x86_64 "${INSERT_DYLIB_PATH}" --all-yes --strip-codesig "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}" 2>&1)"
+                status="$?"
+            else
+                output="$(sudo "${INSERT_DYLIB_PATH}" --all-yes --strip-codesig "${LOAD_DYLIB_PATH}" "${BACKUP_PATH}" "${APP_EXECUTABLE_PATH}" 2>&1)"
+                status="$?"
+            fi
+        else
+            output="$(run_insert_dylib_tool 2>&1)"
+            status="$?"
+        fi
     fi
     set -e
 
@@ -633,10 +688,44 @@ insert_framework() {
             die "insert_dylib failed: Bad CPU type in executable / insert_dylib 架构不匹配。请把 Rely/insert_dylib 换成 universal，或放入 insert_dylib_${HOST_ARCH}"
         fi
 
-        die "insert_dylib failed with exit code ${status} / insert_dylib 执行失败，退出码 ${status}"
+        die "inject failed with exit code ${status} / 注入执行失败，退出码 ${status}"
     fi
 
     run_cmd chmod +x "${APP_EXECUTABLE_PATH}"
+
+    # 注入后立刻校验，避免后续 codesign 掩盖“假成功”。
+    if ! is_executable_injected "${APP_EXECUTABLE_PATH}"; then
+        echo ""
+        warn "Primary inject produced no LC_LOAD_DYLIB / 主注入未写入 LC_LOAD_DYLIB"
+        dump_load_dylib_diagnostics "${APP_EXECUTABLE_PATH}"
+
+        if [ "${INJECT_FALLBACK_USED}" -eq 0 ] && [ "${INJECT_METHOD}" = "python" ] && [ -f "${SCRIPT_DIR}/insert_dylib" ]; then
+            INJECT_FALLBACK_USED=1
+            warn "Fallback to classic insert_dylib / 回退到经典 insert_dylib"
+            restore_clean_executable
+            INJECT_METHOD="insert_dylib"
+            INSERT_DYLIB_PATH="${SCRIPT_DIR}/insert_dylib"
+            INSERT_DYLIB_RUNNER=""
+            INSERT_DYLIB_RUN_MODE="native-fallback"
+            insert_framework
+            return 0
+        fi
+
+        if [ "${INJECT_FALLBACK_USED}" -eq 0 ] && [ "${INJECT_METHOD}" != "python" ] && [ -f "${INJECT_PY_PATH}" ] && command -v python3 >/dev/null 2>&1; then
+            INJECT_FALLBACK_USED=1
+            warn "Fallback to Python injector / 回退到 Python 注入器"
+            restore_clean_executable
+            INJECT_METHOD="python"
+            INSERT_DYLIB_PATH="${INJECT_PY_PATH}"
+            INSERT_DYLIB_RUNNER=""
+            INSERT_DYLIB_RUN_MODE="python3-fallback"
+            insert_framework
+            return 0
+        fi
+
+        die "LC_LOAD_DYLIB not found after inject / 注入后仍未检测到 ${FRAMEWORK_NAME}"
+    fi
+
     ok "Dylib inserted / 注入完成"
 }
 
@@ -674,6 +763,7 @@ write_state_file() {
         echo "host_arch=${HOST_ARCH}"
         echo "insert_dylib=${INSERT_DYLIB_PATH}"
         echo "insert_dylib_run_mode=${INSERT_DYLIB_RUN_MODE}"
+        echo "inject_method=${INJECT_METHOD}"
         echo "backup=${BACKUP_PATH}"
         echo "load_dylib=${LOAD_DYLIB_PATH}"
         echo "installed_at=$(date '+%Y-%m-%d %H:%M:%S')"
@@ -688,7 +778,10 @@ verify_install() {
     if is_executable_injected "${APP_EXECUTABLE_PATH}"; then
         ok "LC_LOAD_DYLIB found / 已检测到 ${FRAMEWORK_NAME}"
         otool -l "${APP_EXECUTABLE_PATH}" | grep -A3 "${FRAMEWORK_NAME}" || true
+        otool -L "${APP_EXECUTABLE_PATH}" 2>/dev/null | grep -i "${FRAMEWORK_NAME}" || true
     else
+        echo ""
+        dump_load_dylib_diagnostics "${APP_EXECUTABLE_PATH}"
         die "LC_LOAD_DYLIB not found / 未检测到 ${FRAMEWORK_NAME}，注入可能失败"
     fi
 
