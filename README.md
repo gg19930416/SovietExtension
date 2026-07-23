@@ -65,6 +65,7 @@
 
 | 微信版本      | Build 号 | Apple Silicon / M 芯片 | Intel | 下载地址                                                                        | 说明                       |
 | --------- | ------: | :------------------: | :---: | --------------------------------------------------------------------------- | ------------------------ |
+| 4.1.11.55 |  269111 |         ✅ 支持         | ❌ 不支持 | [Github 归档](https://github.com/zsbai/wechat-versions/releases/tag/4.1.11.55)           | 预编译 Plugin 已按 InlineEntry 适配；装后需开启「消息防撤回」并重启 |
 | 4.1.11.23 |  269079 |         ✅ 支持         | ❌ 不支持 | [Github 归档](https://github.com/zsbai/wechat-versions/releases/tag/4.1.11.23)           | [1.1.2](https://github.com/MustangYM/SovietExtension/releases/tag/1.1.2) 已测试 |
 | 4.1.10.53 |  268853 |         ✅ 支持         | ❌ 不支持 | [微信官网](https://weixin.qq.com/updates?platform=mac&version=4.1.10)           | 截止 2026-06-19，我在官网下载到的版本 |
 
@@ -75,6 +76,9 @@
 ---
 
 ## Install / 安装
+
+> **重要：** Desktop 上若仍是旧 `Rely`（交互式 `insert_dylib` 的 `[y/n]`、版本提示未在支持列表），注入会在签名后丢失并报 `LC_LOAD_DYLIB not found`。请先同步分支 `cursor/fix-anti-revoke-guard-f344`（或覆盖整个 `SovietExtension/Rely`）。正确安装开头必须出现：
+> `INSTALLER_REVISION=2026-07-23-r4-python-inject`，且选择 **Python injector**，版本匹配 `4.1.11.55|269111`。
 
 ### 1. 先打开一次微信
 
