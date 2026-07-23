@@ -11,6 +11,9 @@ set -euo pipefail
 # ==============================
 # SovietExtension installer
 # ==============================
+# 若终端未打印本行 revision，说明本地 Rely 未同步到修复分支。
+# If this revision is missing in output, your local Rely tree is stale.
+INSTALLER_REVISION="2026-07-23-r4-python-inject"
 
 APP_NAME="WeChat"
 FRAMEWORK_NAME="${FRAMEWORK_NAME:-SovietExtension}"
@@ -769,10 +772,45 @@ sign_app() {
         fi
     fi
 
+    # 先签已注入的主可执行文件，再 deep 签整个 app，降低 LC 被覆盖的概率。
+    info "Code sign injected WeChat executable / 签名已注入的主可执行文件..."
+    run_cmd codesign --force --sign - --timestamp=none "${APP_EXECUTABLE_PATH}"
+
     info "Code sign main WeChat.app / 签名主 WeChat.app..."
     run_cmd codesign --force --deep --sign - --timestamp=none "${APP_PATH}"
 
     ok "Code sign finished / 签名完成"
+}
+
+# 部分旧版 insert_dylib / codesign 组合会在签名后丢失 LC_LOAD_DYLIB，这里自动修复。
+repair_injection_if_needed() {
+    if is_executable_injected "${APP_EXECUTABLE_PATH}"; then
+        return 0
+    fi
+
+    warn "LC_LOAD_DYLIB missing after codesign, repairing / 签名后注入丢失，开始自动修复..."
+    dump_load_dylib_diagnostics "${APP_EXECUTABLE_PATH}"
+
+    restore_clean_executable
+
+    # 修复路径强制走 Python 注入器（若存在）。
+    if [ -f "${INJECT_PY_PATH}" ] && command -v python3 >/dev/null 2>&1; then
+        INJECT_METHOD="python"
+        INSERT_DYLIB_PATH="${INJECT_PY_PATH}"
+        INSERT_DYLIB_RUNNER=""
+        INSERT_DYLIB_RUN_MODE="python3-repair"
+        INJECT_FALLBACK_USED=1
+    fi
+
+    insert_framework
+    sign_app
+
+    if ! is_executable_injected "${APP_EXECUTABLE_PATH}"; then
+        dump_load_dylib_diagnostics "${APP_EXECUTABLE_PATH}"
+        die "Repair failed: LC_LOAD_DYLIB still missing / 自动修复失败，签名后仍无 ${FRAMEWORK_NAME}"
+    fi
+
+    ok "Injection repaired after codesign / 签名后注入已修复"
 }
 
 write_state_file() {
@@ -828,11 +866,13 @@ print_done() {
     echo "=============================="
     echo ""
     echo "Detected / 检测信息："
+    echo "  Installer:   ${INSTALLER_REVISION}"
     echo "  WeChat:      ${APP_SHORT_VERSION} (${APP_BUILD_VERSION})"
     echo "  Display:     ${MATCHED_DISPLAY_VERSION:-unknown}"
     echo "  Host Arch:   ${HOST_ARCH}"
     echo "  Tool:        ${INSERT_DYLIB_PATH}"
     echo "  Tool Mode:   ${INSERT_DYLIB_RUN_MODE}"
+    echo "  Inject:      ${INJECT_METHOD:-unknown}"
     echo "  Backup:      ${BACKUP_PATH}"
     echo ""
     echo "Run WeChat and watch log / 启动微信并查看日志："
@@ -844,6 +884,8 @@ print_done() {
     echo "  1. 菜单开启「消息防撤回」后需重启微信"
     echo "  2. 日志需出现: matched adapt profile: Mac WeChat 4.1.11.55"
     echo "  3. 以及: revoke entry inline hook / intercepted revoke message"
+    echo "  4. 安装开头必须看到 INSTALLER_REVISION=${INSTALLER_REVISION}"
+    echo "     且 Method: python；若仍是交互式 insert_dylib [y/n]，说明本地未同步"
     echo ""
     echo "Uninstall / 卸载："
     echo "  ${SCRIPT_DIR}/uninstall.sh"
@@ -857,12 +899,20 @@ print_done() {
 echo "=============================="
 echo " Install ${FRAMEWORK_NAME}"
 echo "=============================="
+echo "INSTALLER_REVISION=${INSTALLER_REVISION}"
 echo "APP_PATH=${APP_PATH}"
 echo "PLUGIN_SRC_PATH=${PLUGIN_SRC_PATH}"
 echo "FRAMEWORK_DST_PATH=${FRAMEWORK_DST_PATH}"
 echo "SUPPORTED_FILE=${SUPPORTED_FILE}"
 echo "LOAD_DYLIB_PATH=${LOAD_DYLIB_PATH}"
 echo ""
+
+if [ ! -f "${SCRIPT_DIR}/inject_load_dylib.py" ]; then
+    warn "inject_load_dylib.py missing — this Rely tree looks outdated / 缺少 Python 注入器，本地 Rely 可能未同步"
+    echo "    Expected: ${SCRIPT_DIR}/inject_load_dylib.py"
+    echo "    Sync branch: cursor/fix-anti-revoke-guard-f344"
+    echo ""
+fi
 
 check_required_commands
 check_basic_files
@@ -878,5 +928,6 @@ copy_framework
 insert_framework
 write_state_file
 sign_app
+repair_injection_if_needed
 verify_install
 print_done
