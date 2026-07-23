@@ -65,7 +65,7 @@
 
 | 微信版本      | Build 号 | Apple Silicon / M 芯片 | Intel | 下载地址                                                                        | 说明                       |
 | --------- | ------: | :------------------: | :---: | --------------------------------------------------------------------------- | ------------------------ |
-| 4.1.11.55 |  269111 |         ✅ 支持         | ❌ 不支持 | [Github 归档](https://github.com/zsbai/wechat-versions/releases/tag/4.1.11.55)           | 已按 arm64 dylib 锚定适配 |
+| 4.1.11.55 |  269111 |         ✅ 支持         | ❌ 不支持 | [Github 归档](https://github.com/zsbai/wechat-versions/releases/tag/4.1.11.55)           | 预编译 Plugin 已按 InlineEntry 适配；装后需开启「消息防撤回」并重启 |
 | 4.1.11.23 |  269079 |         ✅ 支持         | ❌ 不支持 | [Github 归档](https://github.com/zsbai/wechat-versions/releases/tag/4.1.11.23)           | [1.1.2](https://github.com/MustangYM/SovietExtension/releases/tag/1.1.2) 已测试 |
 | 4.1.10.53 |  268853 |         ✅ 支持         | ❌ 不支持 | [微信官网](https://weixin.qq.com/updates?platform=mac&version=4.1.10)           | 截止 2026-06-19，我在官网下载到的版本 |
 
