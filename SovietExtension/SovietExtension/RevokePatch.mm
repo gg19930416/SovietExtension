@@ -402,6 +402,68 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
         },
     },
 
+    {
+        // 地址由 4.1.11.23 arm64 dylib 对照 4.1.11.55 二进制锚定：
+        // 1) V411 callsite：ADD X1,SP,#0x298 / MOV X0,X20 / BL / CBZ W0
+        // 2) ym_HandleSysMsg_RevokeMsg 入口 BL 目标校验 FromRaw / Destruct / template
+        // 3) 其余函数用中段指令窗口 + prologue/长度相似度映射
+        .displayName = "Mac WeChat 4.1.11.55 arm64 / 269111",
+
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.1.11",
+        .buildVersion = "269111",
+
+        .hookMode = YMRevokeHookModeInline,
+        .hookPointerVA = 0x2B43940, // ym_HandleSysMsg_RevokeMsg 入口
+
+        .rawMessageTemplateVA = 0x7D243B0, // ym_HandleSysMsg_RevokeMsg->
+
+        .messageWrapFromRawVA = 0x44ABD08, // ym_HandleSysMsg_RevokeMsg->
+        .messageWrapDestructVA = 0x96FE50, // ym_HandleSysMsg_RevokeMsg->
+
+        .insertPaySysMsgToSessionVA = 0x3C7CE3C, // [CDATA]->
+        .YMMultiOpenTryPreventMultiInstanceVA = 0x25CDE4,
+        .YMGetMainWeixinProcessCountVA = 0,
+
+        .groupExitDBApplyVA = 0x2537FF0,
+        .groupExitFMessagePreVA = 0x27FE7D8,
+        .groupExitUpdateSessionCacheVA = 0x3B7A324,
+        .groupExitMemberDataListVA = 0x23E955C,
+        .groupExitChatroomInfoOperatorVA = 0x2403DFC,
+
+        //->Lhook->CoReplaceOriginMessageByRevoke ↓
+        //   0x2E757E4 ADD X1, SP, #0x298
+        //   0x2E757E8 MOV X0, X20
+        //   0x2E757EC BL  sub_2E74DD4
+        //   0x2E757F0 CBZ W0, loc_2E75A20
+        .revokeOriginCallsiteAfterQueryVA = 0x2E757E4,
+        .revokeOriginCallsiteContinueVA = 0x2E757F4,
+        .revokeOriginCallsiteZeroBranchVA = 0x2E75A20,
+        .revokeOriginCallsiteCheckVA = 0x2E74DD4,
+        .revokeOriginCallsiteMode = YMRevokeOriginCallsiteModeV411,
+        .revokeOriginOutWrapStackOffset = 0x298,
+        .revokeOriginExtObjectStackOffset = 0x2C0,
+        //->Lhook->CoReplaceOriginMessageByRevoke ↑
+
+        .revokeDeleteMessagesVA = 0x2B11860, //->Lhook->DeleteMessages
+
+        .openURLWebViewKindVA = 0x1E17AF0, //->Lhook->GetUrlWebViewKind
+
+        .sendMsgCGIVA = 0xAC6CE8, // SendMsg CGI dispatcher
+
+        .layout = {
+            .messageWrapSize = 616,
+
+            .remoteUserOrSessionOffset = 24,
+            .selfUserOffset = 48,
+
+            .createTimeMsOffset = 256,
+            .createTimeSecOffset = 276,
+
+            .contentOffset = 328,
+        },
+    },
+
     
     /*
      新版适配示例代码:
