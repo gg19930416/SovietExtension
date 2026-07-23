@@ -368,12 +368,17 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
 
         //callsite拿原消息类型和内容, 只需要分析这一个函数内部即可
         //->Lhook->CoReplaceOriginMessageByRevoke ↓
-        .revokeOriginCallsiteAfterQueryVA = 0x2BBB1A8,
-        .revokeOriginCallsiteContinueVA = 0x2BBB1B8,
-        .revokeOriginCallsiteZeroBranchVA = 0x2BBB1D8,
-        .revokeOriginCallsiteCheckVA = 0,
-        .revokeOriginCallsiteMode = YMRevokeOriginCallsiteModeLegacy410,
-        .revokeOriginOutWrapStackOffset = 0x18,
+        // 4.1.11 覆盖 BL sub_2BACCE8 之后的 ADD/MOV/BL/CBZ，不能再套用 4.1.10 的 LDR/CBZ 布局。
+        //   0x2BBAA40 ADD X1, SP, #0x298
+        //   0x2BBAA44 MOV X0, X20
+        //   0x2BBAA48 BL  sub_2BB9EC8
+        //   0x2BBAA4C CBZ W0, loc_2BBAC8C
+        .revokeOriginCallsiteAfterQueryVA = 0x2BBAA40,
+        .revokeOriginCallsiteContinueVA = 0x2BBAA50,
+        .revokeOriginCallsiteZeroBranchVA = 0x2BBAC8C,
+        .revokeOriginCallsiteCheckVA = 0x2BB9EC8,
+        .revokeOriginCallsiteMode = YMRevokeOriginCallsiteModeV411,
+        .revokeOriginOutWrapStackOffset = 0x298,
         .revokeOriginExtObjectStackOffset = 0x2C0,
         //->Lhook->CoReplaceOriginMessageByRevoke ↑
         
@@ -3810,6 +3815,11 @@ static BOOL YMInsertDetailedAntiRevokeNoticeFromOrigin(std::string *sessionStrin
 
 extern "C" void YMRevokeOriginCallsiteHelper(uintptr_t originalSP, uintptr_t savedRegs) {
     @autoreleasepool {
+        // 上一轮若清 flag 后走了 zero 分支、未触发 DeleteMessages，会残留 thread-local guard。
+        // 每次进入先复位，成功拿到原消息后再重新武装，避免误拦截后续正常删除。
+        YMRevokeDeleteGuardActive = NO;
+        YMRevokeTargetSvrIdForDeleteGuard = 0;
+
         const size_t dstOffset = YMRevokeOriginOutWrapStackOffset != 0 ? YMRevokeOriginOutWrapStackOffset : 0x18;
         const size_t extObjectSlotOffset = YMRevokeOriginExtObjectStackOffset != 0 ? YMRevokeOriginExtObjectStackOffset : 0x2C0;
 
@@ -3959,9 +3969,14 @@ extern "C" void YMRevokeOriginCallsiteHelper(uintptr_t originalSP, uintptr_t sav
 
         // 原消息已经拿到了，后面就别让微信拿这个 __dst 继续搞撤回 UI 了。
         // 先只清 flag，不析构这个栈上 MessageWrap。
-        // 这是试水版本，目的是确认后面的撤回 UI 能不能被绕掉。
         *((volatile uint8_t *)(outWrap + 616)) = 0;
-        YMLog(@"[RevokeCallsite] clear local origin optional flag to prevent current UI revoke replacement");
+
+        // DeleteMessages Guard 必须在同线程后续 DeleteMessages 前武装。
+        // 仅清 optional flag 挡不住真正的 DB/UI 删除；此前从未置位会导致防撤回“提示有了、原消息仍被撤”。
+        YMRevokeDeleteGuardActive = YES;
+        YMRevokeTargetSvrIdForDeleteGuard = svrId;
+        YMLog(@"[RevokeCallsite] clear local origin optional flag and arm DeleteMessages guard. svrId=%llu",
+              (unsigned long long)svrId);
     }
 }
 
@@ -4037,6 +4052,7 @@ __asm__(
 "    b L_YMRevokeCallsiteContinue\n"
 
 // 4.1.11 branch
+// 还原被覆盖的 ADD/MOV/BL/CBZ：原指令是 CBZ W0（W0==0 走 zero），不能写成 CBNZ。
 "L_YMRevokeCallsiteV411:\n"
 "    add x1, sp, #0x298\n"
 "    mov x0, x20\n"
@@ -4044,7 +4060,7 @@ __asm__(
 "    ldr  x16, [x16, _YMRevokeOriginCallsiteCheckAddress@PAGEOFF]\n"
 "    cbz  x16, L_YMRevokeCallsiteZero\n"
 "    blr  x16\n"
-"    cbnz w0, L_YMRevokeCallsiteZero\n"
+"    cbz  w0, L_YMRevokeCallsiteZero\n"
 
 "L_YMRevokeCallsiteContinue:\n"
 "    adrp x16, _YMRevokeOriginCallsiteContinueAddress@PAGE\n"
