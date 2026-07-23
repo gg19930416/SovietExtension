@@ -77,6 +77,9 @@
 
 ## Install / 安装
 
+> **重要：** Desktop 上若仍是旧 `Rely`（交互式 `insert_dylib` 的 `[y/n]`、版本提示未在支持列表），注入会在签名后丢失并报 `LC_LOAD_DYLIB not found`。请先同步分支 `cursor/fix-anti-revoke-guard-f344`（或覆盖整个 `SovietExtension/Rely`）。正确安装开头必须出现：
+> `INSTALLER_REVISION=2026-07-23-r4-python-inject`，且选择 **Python injector**，版本匹配 `4.1.11.55|269111`。
+
 ### 1. 先打开一次微信
 
 如果是刚安装的微信，请先手动打开一次微信，然后再安装插件。
