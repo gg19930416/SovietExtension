@@ -413,7 +413,9 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
         .shortVersion = "4.1.11",
         .buildVersion = "269111",
 
-        .hookMode = YMRevokeHookModeInline,
+        // 4.1.11.55：优先 InlineEntry，先保证基础防撤回稳定生效。
+        // callsite/V411 地址仍保留，便于后续切回高级模式拿原文。
+        .hookMode = YMRevokeHookModeInlineEntry,
         .hookPointerVA = 0x2B43940, // ym_HandleSysMsg_RevokeMsg 入口
 
         .rawMessageTemplateVA = 0x7D243B0, // ym_HandleSysMsg_RevokeMsg->
@@ -5024,7 +5026,9 @@ static void YMLoadFeatureSwitchesFromDefaults(void) {
     NSString *loadFlag = [defaults objectForKey:kIsFirstLoad];
     if (loadFlag.length < 3) {
         [defaults setBool:YES forKey:kAntiUpdate];
+        [defaults setBool:YES forKey:kAntiRevoke];
         [defaults setObject:@"SOVIET" forKey:kIsFirstLoad];
+        YMLog(@"first load defaults: antiUpdate=ON antiRevoke=ON");
     }
 
     YMFeatureAntiUpdateEnabled = [defaults boolForKey:kAntiUpdate];

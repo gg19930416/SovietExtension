@@ -309,6 +309,29 @@ select_insert_dylib() {
 
     INJECT_PY_PATH="${SCRIPT_DIR}/inject_load_dylib.py"
     INJECT_METHOD=""
+    INJECT_FALLBACK_USED=0
+
+    # 显式指定 --insert-dylib 时，尊重用户选择。
+    if [ -n "${explicit_path}" ]; then
+        if [ ! -f "${explicit_path}" ]; then
+            die "insert-dylib not found / 指定的注入工具不存在: ${explicit_path}"
+        fi
+        if [[ "${explicit_path}" == *.py ]]; then
+            INJECT_METHOD="python"
+            INJECT_PY_PATH="${explicit_path}"
+            INSERT_DYLIB_PATH="${explicit_path}"
+            INSERT_DYLIB_RUN_MODE="python3"
+        else
+            INJECT_METHOD="insert_dylib"
+            INSERT_DYLIB_PATH="${explicit_path}"
+            INSERT_DYLIB_RUN_MODE="native"
+        fi
+        ok "Using explicit injector / 使用指定注入工具"
+        echo "    Path:     ${INSERT_DYLIB_PATH}"
+        echo "    Run Mode: ${INSERT_DYLIB_RUN_MODE}"
+        echo ""
+        return 0
+    fi
 
     # 优先使用 Python 注入器：对 4.1.11+ fat / CODE_SIGNATURE / chained fixups 更稳。
     if [ -f "${INJECT_PY_PATH}" ] && command -v python3 >/dev/null 2>&1; then
@@ -816,6 +839,11 @@ print_done() {
     echo "  rm -f ${LOG_PATH}"
     echo "  open -a WeChat"
     echo "  tail -f ${LOG_PATH}"
+    echo ""
+    echo "Important / 重要："
+    echo "  1. 菜单开启「消息防撤回」后需重启微信"
+    echo "  2. 日志需出现: matched adapt profile: Mac WeChat 4.1.11.55"
+    echo "  3. 以及: revoke entry inline hook / intercepted revoke message"
     echo ""
     echo "Uninstall / 卸载："
     echo "  ${SCRIPT_DIR}/uninstall.sh"
